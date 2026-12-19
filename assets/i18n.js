@@ -54,7 +54,7 @@ export const i18n = {
       bookLabel: ({ current, total }) => (total ? `第 ${current}/${total} 本 · ` : ""),
       slideCaptionSingle: ({ index, total, name }) => `${index} / ${total} - ${name}`,
       slideCaptionRange: ({ start, end, total, names }) =>
-        `${start}-${end} / ${total} - ${names[0]} & ${names[1]}`,
+        `${start}-${end} / ${total} - ${names.join("、")}`,
     },
     en: {
       code: "en",
@@ -108,7 +108,7 @@ export const i18n = {
       bookLabel: ({ current, total }) => (total ? `Book ${current}/${total} · ` : ""),
       slideCaptionSingle: ({ index, total, name }) => `${index} / ${total} - ${name}`,
       slideCaptionRange: ({ start, end, total, names }) =>
-        `${start}-${end} / ${total} - ${names[0]} & ${names[1]}`,
+        `${start}-${end} / ${total} - ${names.join(", ")}`,
     },
   },
   t(key, params) {

@@ -77,12 +77,12 @@ cargo run -- --dir /path/to/comics --port 4000 --browser default
 
 ## 9. Slideshow
 
-- Step 9.1 - `assets/app.js` changes slide mode and rebuilds slide windows.
+- Step 9.1 - `assets/app.js` changes slide mode and clears the cached slide windows.
 - Step 9.2 - `assets/app.js` opens the modal slideshow from the selected image or current page.
 - Step 9.3 - `assets/app.js` moves through slides and crosses book boundaries when needed.
 - Step 9.4 - `assets/app.js` jumps to an absolute image index or a progress fraction.
 - Step 9.5 - `assets/app.js` reads image dimensions and decides whether auto mode should pair pages.
-- Step 9.6 - `assets/app.js` builds slide windows for auto, single, double, and triple modes.
+- Step 9.6 - `assets/app.js` builds and caches slide windows through the requested image for auto, single, double, and triple modes.
 - Step 9.7 - `assets/app.js` renders the active slide images and caption.
 - Step 9.8 - `assets/app.js` closes the modal and returns to the gallery page containing the last viewed image.
 

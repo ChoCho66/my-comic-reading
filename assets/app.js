@@ -118,7 +118,7 @@ const {
       updateBookControls();
       updateStatusText();
       updateSlideProgressBar();
-      if (slides.length) {
+      if (slidePointer >= 0) {
         updateSlide();
       }
     }
@@ -158,10 +158,9 @@ const {
     let currentPage = 1;                // Current grid page (1-based).
     let lastSlideIndex = 0;             // Remember last slide index so we can resume.
     let slideMode = "auto";             // auto | single | double | triple.
-    let slides = [];                    // Precomputed slide windows: [{ start, count }]
-    let slidePointer = 0;               // Index inside `slides` array.
-    const imageMeta = [];               // Cached natural width/height for auto pairing.
-    const metaPromises = [];            // Promises to avoid loading the same image twice.
+    let slides = [];                    // Slide windows built through the requested image.
+    let slidePointer = -1;              // Index inside `slides` array.
+    let slideRequest = 0;               // Discard work superseded by newer navigation.
     let books = [];                     // [{ name: string, items: { name, src }[] }]
     let currentBookIndex = 0;           // Which book is being viewed.
     let bookSourceKey = "local";        // local | server | drop | windowDrop | picker
@@ -357,21 +356,16 @@ const {
     async function loadImagesFromServer() {
       try {
         const res = await fetch("/api/images");
+        if (!res.ok) throw new Error(`Image list request failed (${res.status})`);
         const data = await res.json();
+        if (books.length && bookSourceKey !== "server") return;
         const names = data.images || [];
-        cleanupLocalUrls();
+        if (!names.length) return;
         const serverName = i18n.t("sourceServer");
         books = [{ name: serverName, serverNames: names }];
-        currentBookIndex = 0;
-        bookSourceKey = "server";
-        lastDefaultFolderName = serverName;
-        setActiveBook(0, bookSourceKey, lastDefaultFolderName, false);
-        if (!names.length) {
-          setStatus("statusPickFolder");
-          emptyEl.style.display = "block";
-        }
+        setActiveBook(0, "server", serverName, false);
       } catch (err) {
-        setStatus("loadFail");
+        if (!books.length) setStatus("loadFail");
         console.error(err);
       }
     }
@@ -520,14 +514,15 @@ const {
       if (modalSlideModeSelect) modalSlideModeSelect.value = slideMode;
     }
 
-    // Step 9.1: Change slide mode, rebuild slide windows, and optionally refresh modal.
-    function applySlideMode(mode, targetIndex) {
+    // Step 9.1: Start grouping in the new mode at the current reading position.
+    function applySlideMode(mode) {
+      if (mode === slideMode) return;
       slideMode = mode || "auto";
       syncSlideModeSelectors();
-      const startIndex = typeof targetIndex === "number" ? targetIndex : (lastSlideIndex || currentPageStartIndex());
-      return rebuildSlides(startIndex).then(() => {
-        if (modalEl.classList.contains("active")) updateSlide();
-      });
+      slides = [];
+      slidePointer = -1;
+      slideRequest++;
+      if (modalEl.classList.contains("active")) jumpToSlideIndex(lastSlideIndex);
     }
 
     function currentPageStartIndex() {
@@ -548,7 +543,10 @@ const {
       if (typeof index !== "number" && lastSlideIndex >= pageStart && lastSlideIndex < pageEnd) {
         target = lastSlideIndex;
       }
-      await rebuildSlides(target);
+      const request = ++slideRequest;
+      const pointer = await findSlidePointer(target, request);
+      if (request !== slideRequest) return;
+      slidePointer = pointer;
       modalEl.classList.add("active");
       updateSlide();
     }
@@ -557,12 +555,19 @@ const {
     async function moveSlide(delta) {
       if (!images.length) return;
 
-      if (!slides.length) {
-        await rebuildSlides(lastSlideIndex || currentPageStartIndex());
-      }
-      if (!slides.length) return;
+      const request = ++slideRequest;
+      const pointer = slidePointer >= 0
+        ? slidePointer
+        : await findSlidePointer(lastSlideIndex || currentPageStartIndex(), request);
+      if (request !== slideRequest) return;
 
-      let nextPointer = slidePointer + delta;
+      let nextPointer = pointer + delta;
+      const slide = slides[pointer];
+      const nextIndex = slide.start + slide.count;
+      if (nextPointer >= slides.length && nextIndex < images.length) {
+        await findSlidePointer(nextIndex, request);
+        if (request !== slideRequest) return;
+      }
 
       if (nextPointer >= slides.length) {
         const hasNext = books.length > 1 && currentBookIndex < books.length - 1;
@@ -577,7 +582,7 @@ const {
           );
           return;
         }
-        nextPointer = slides.length - 1;
+        nextPointer = pointer;
       } else if (nextPointer < 0) {
         const hasPrev = books.length > 1 && currentBookIndex > 0;
         if (hasPrev) {
@@ -609,9 +614,10 @@ const {
     async function jumpToSlideIndex(targetIndex) {
       if (!images.length) return;
       const clamped = Math.min(Math.max(0, targetIndex), Math.max(0, images.length - 1));
-      await rebuildSlides(clamped);
-      if (!slides.length) return;
-      slidePointer = findSlidePointer(clamped);
+      const request = ++slideRequest;
+      const pointer = await findSlidePointer(clamped, request);
+      if (request !== slideRequest) return;
+      slidePointer = pointer;
       updateSlide();
     }
 
@@ -641,8 +647,8 @@ const {
 
     // Step 9.7: Render the active slide images and caption.
     function updateSlide() {
-      if (!slides.length) return;
-      const slide = slides[slidePointer] || { start: 0, count: 1 };
+      const slide = slides[slidePointer];
+      if (!slide) return;
       const indices = [];
       for (let i = 0; i < slide.count && slide.start + i < images.length; i++) {
         indices.push(slide.start + i);
@@ -653,12 +659,12 @@ const {
       const first = indices[0];
       const last = indices[indices.length - 1];
       const captionText =
-        indices.length === 2
+        indices.length > 1
           ? i18n.t("slideCaptionRange", {
               start: first + 1,
               end: last + 1,
               total: images.length,
-              names: [images[first].name, images[last].name],
+              names: indices.map((index) => images[index].name),
             })
           : i18n.t("slideCaptionSingle", {
               index: first + 1,
@@ -676,6 +682,7 @@ const {
 
     // Step 9.8: Close the modal and return to the gallery page containing the last slide.
     function closeModal() {
+      slideRequest++;
       modalEl.classList.remove("active");
       if (slideProgressWrap) slideProgressWrap.style.display = "none";
       if (!images.length) return;
@@ -721,82 +728,45 @@ const {
     // Step 8.1: Reset slideshow metadata when switching sources or books.
     function resetSlides() {
       slides = [];
-      slidePointer = 0;
+      slidePointer = -1;
+      slideRequest++;
       lastSlideIndex = 0;
-      imageMeta.length = 0;
-      metaPromises.length = 0;
+      modalStage.replaceChildren();
+      sidebarCaption.textContent = i18n.t("idleCaption");
+      modalCaption.textContent = i18n.t("idleCaption");
     }
 
-    // Step 9.5: Lazily read image dimensions for auto page pairing.
-    function ensureMeta(index) {
-      if (imageMeta[index]) return Promise.resolve(imageMeta[index]);
-      if (metaPromises[index]) return metaPromises[index];
-
-      const src = images[index]?.src;
-      if (!src) return Promise.resolve({ width: 0, height: 0 });
-
-      const promise = new Promise((resolve) => {
+    // Step 9.5: Cache the result per image for later navigation and mode changes.
+    function canPairPage(item) {
+      return item.autoPair ??= new Promise((resolve) => {
         const img = new Image();
-        img.onload = () => {
-          const meta = { width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
-          imageMeta[index] = meta;
-          resolve(meta);
-        };
-        img.onerror = () => {
-          const meta = { width: 0, height: 0 };
-          imageMeta[index] = meta;
-          resolve(meta);
-        };
-        img.src = src;
+        img.onload = () => resolve(img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight <= 0.8);
+        img.onerror = () => resolve(false);
+        img.src = item.src;
       });
-
-      metaPromises[index] = promise;
-      return promise;
     }
 
-    // Step 9.5: Decide whether auto mode should pair pages.
-    function shouldAutoPair(meta) {
-      if (!meta) return false;
-      const { width, height } = meta;
-      if (!width || !height) return false;
-      const aspect = width / height;
-      // Portrait/narrow pages become double spread, landscape stays single.
-      return aspect <= 0.8;
-    }
-
-    // Step 9.6: Build slide windows based on mode (auto/single/double/triple).
-    async function rebuildSlides(targetIndex = 0) {
-      slides = [];
-      slidePointer = 0;
-      if (!images.length) return;
-
-      let i = 0;
-      while (i < images.length) {
-        let count = 1;
-        if (slideMode === "double") {
-          count = Math.min(2, images.length - i);
-        } else if (slideMode === "triple") {
-          count = Math.min(3, images.length - i);
-        } else if (slideMode === "single") {
-          count = 1;
-        } else {
-          const meta = await ensureMeta(i);
-          const autoPair = shouldAutoPair(meta);
-          count = autoPair && i + 1 < images.length ? 2 : 1;
-        }
-        slides.push({ start: i, count });
-        i += count;
+    // Step 9.6: Extend the cached slide windows only as far as the requested image.
+    async function findSlidePointer(targetIndex, request) {
+      const last = slides.at(-1);
+      let start = last ? last.start + last.count : 0;
+      if (targetIndex < start) {
+        return slides.findIndex((slide) => targetIndex < slide.start + slide.count);
       }
 
-      slidePointer = findSlidePointer(targetIndex);
-    }
-
-    // Find the slide window that contains a specific image index.
-    function findSlidePointer(targetIndex) {
-      const found = slides.findIndex(
-        (slide) => targetIndex >= slide.start && targetIndex < slide.start + slide.count
-      );
-      return found >= 0 ? found : 0;
+      const pagesPerSlide = { single: 1, double: 2, triple: 3 }[slideMode] || 1;
+      while (start <= targetIndex) {
+        const remaining = images.length - start;
+        let count = Math.min(remaining, pagesPerSlide);
+        if (slideMode === "auto" && remaining > 1) {
+          const pair = await canPairPage(images[start]);
+          if (request !== slideRequest) return -1;
+          if (pair) count = 2;
+        }
+        slides.push({ start, count });
+        start += count;
+      }
+      return slides.length - 1;
     }
 
     // Step 9.7: Draw the current slide images into the modal stage.
@@ -985,7 +955,7 @@ const {
         return book.serverNames.map((name) => ({
           name,
           src: `/images/${encodeURIComponent(name)}`,
-        }));
+        })).sort(sortByName);
       }
       if (book.items) return book.items;
       return [];
@@ -1007,15 +977,10 @@ const {
       const imageFiles = files.filter((file) => isImageFile(file.name));
       if (!imageFiles.length) {
         setStatus("statusNoImages");
-        emptyEl.style.display = "block";
-        books = [];
-        currentBookIndex = 0;
-        updateBookControls();
-        renderBookList();
+        emptyEl.style.display = images.length ? "none" : "block";
         return;
       }
 
-      cleanupLocalUrls();
       const folderName = deriveFolderName(imageFiles);
       bookSourceKey = sourceKey || "local";
       lastDefaultFolderName = folderName || i18n.t("folderLabelDefault");
@@ -1112,6 +1077,7 @@ const {
 
     // Step 6.5: Kick off the app with default UI settings and initial server images.
     applyLanguageText();
+    renderBookList();
     setWidth(widthSlider.value);
     loadImagesFromServer();
     syncSlideModeSelectors();

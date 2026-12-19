@@ -1,5 +1,7 @@
 # Comic Reader (Rust)
 
+[繁體中文](README.zh-TW.md)
+
 A small Axum-based local server that lets you browse a folder of comic page images through the browser. The web UI is embedded (`assets/index.html` via `include_str!`) so no extra files are required after building.
 
 ## Prerequisites
